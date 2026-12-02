@@ -33,6 +33,7 @@ const OPTIONS = {
         total_cost: { amount: "900", currency: "JPY" },
         total_includes_estimates: true,
         weather_warnings: ["Rain"],
+        visit_duration_labels: ["estimate"],
       },
       labels: ["ai_recommended"],
       recommendation_reason: null,
@@ -87,6 +88,9 @@ describe("isRenderableResult", () => {
     ["a numeric total amount", (_r, it) => (it.total_cost.amount = 900)],
     ["a string estimates flag", (_r, it) => (it.total_includes_estimates = "true")],
     ["warnings not text", (_r, it) => (it.weather_warnings = [1])],
+    ["no visit duration labels", (_r, it) => delete it.visit_duration_labels],
+    ["an unknown visit duration label", (_r, it) => (it.visit_duration_labels = ["guess"])],
+    ["one visit duration label too many", (_r, it) => it.visit_duration_labels.push(null)],
   ])("rejects validated options with %s", (_name, change) => {
     expect(isRenderableResult(optionsWith(change), LABELS, REQUEST)).toBe(false);
   });
@@ -111,21 +115,34 @@ describe("isRenderableResult", () => {
 describe("isResultEvent", () => {
   const continuation = { schema_version: 1, messages: [], request: REQUEST };
 
-  test("accepts a renderable result with a continuation and labels", () => {
-    expect(
-      isResultEvent({ type: "result", result: OPTIONS, continuation, estimate_labels: LABELS }),
-    ).toBe(true);
+  const event = { type: "result", result: OPTIONS, continuation, estimate_labels: LABELS };
+
+  test("accepts a renderable result with a continuation, labels, and loosened lines", () => {
+    expect(isResultEvent({ ...event, loosened: [] })).toBe(true);
+    expect(isResultEvent({ ...event, loosened: ["Budget limit removed (was JPY 3000)."] })).toBe(
+      true,
+    );
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["not a list", "Budget limit removed"],
+    ["not all text", ["ok", 3]],
+  ])("rejects loosened lines that are %s", (_name, loosened) => {
+    expect(isResultEvent({ ...event, loosened })).toBe(false);
   });
 
   test("rejects a missing continuation", () => {
     const result = { kind: "clarification", message: "m", questions: [{ question: "Where?" }] };
-    expect(isResultEvent({ type: "result", result, estimate_labels: {} })).toBe(false);
+    expect(isResultEvent({ type: "result", result, estimate_labels: {}, loosened: [] })).toBe(
+      false,
+    );
   });
 
   test("rejects a result that cannot be rendered", () => {
     const result = { ...OPTIONS, options: "none" };
-    expect(isResultEvent({ type: "result", result, continuation, estimate_labels: {} })).toBe(
-      false,
-    );
+    expect(
+      isResultEvent({ type: "result", result, continuation, estimate_labels: {}, loosened: [] }),
+    ).toBe(false);
   });
 });

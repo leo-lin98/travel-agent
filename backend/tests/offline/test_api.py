@@ -20,6 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import cast
 
 import pytest
@@ -109,6 +110,7 @@ AUDIO_TYPE = "audio/webm;codecs=opus"
 _EVENT: TypeAdapter[Event] = TypeAdapter(dict[str, JsonValue])
 _TURN_RESULT: TypeAdapter[TurnResult] = TypeAdapter(TurnResult)
 _LABELS: TypeAdapter[dict[str, EstimateLabel]] = TypeAdapter(dict[str, EstimateLabel])
+_LOOSENED: TypeAdapter[tuple[str, ...]] = TypeAdapter(tuple[str, ...])
 
 LIMITS = ExecutionLimits.model_validate_json(
     json.dumps(
@@ -471,16 +473,18 @@ class Final:
     result: TurnResult
     continuation: ContinuationPayload
     estimate_labels: dict[str, EstimateLabel]
+    loosened: tuple[str, ...]
 
 
 def final_of(events: list[Event]) -> Final:
     last = events[-1]
     assert last["type"] == "result", last
-    assert set(last) == {"type", "result", "continuation", "estimate_labels"}
+    assert set(last) == {"type", "result", "continuation", "estimate_labels", "loosened"}
     return Final(
         _TURN_RESULT.validate_json(json.dumps(last["result"])),
         ContinuationPayload.model_validate_json(json.dumps(last["continuation"])),
         _LABELS.validate_json(json.dumps(last["estimate_labels"])),
+        _LOOSENED.validate_json(json.dumps(last["loosened"])),
     )
 
 
@@ -758,6 +762,20 @@ def test_a_turn_abandoned_by_a_disconnect_never_logs_its_exception_text(
     assert model.released_in_time is True
     assert LEAK not in caplog.text
     assert not any(LEAK in record.getMessage() for record in caplog.records)
+
+
+def test_a_loosened_request_is_reported_in_the_result_event() -> None:
+    budgeted = {**EMPTY_REQUEST, "budget": {"amount": "3000", "currency": "JPY"}}
+    drop_budget = reply(call("drop", "update_request", {"request": EMPTY_REQUEST}))
+    clock = ManualClock(TOKYO_CLOCK)
+    model = ScriptedModel([drop_budget, CLARIFY], clock, 0)
+    client = turn_app(no_provider_dependencies(model, clock))
+
+    final = final_of(
+        events_of(post_turn(client, turn_doc(continuation_doc([], budgeted), "Hi", USER_TZ, None)))
+    )
+
+    assert final.loosened == ("Budget limit removed (was JPY 3000).",)
 
 
 def test_estimate_labels_name_the_estimates_behind_displayed_costs() -> None:
@@ -1142,13 +1160,26 @@ def test_audio_and_transcript_are_not_logged(caplog: pytest.LogCaptureFixture) -
 # --- offline demo (D4) -------------------------------------------------------------------------
 
 
-def demo_client() -> TestClient:
+def demo_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("demo_offline", DEMO_SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    build = cast(Callable[[], FastAPI], module.build_demo_app)
+    return module
+
+
+def demo_client() -> TestClient:
+    build = cast(Callable[[], FastAPI], demo_module().build_demo_app)
     return TestClient(build(), raise_server_exceptions=False)
+
+
+def test_demo_log_lines_keep_their_structured_fields() -> None:
+    formatter_type = cast(type[logging.Formatter], demo_module().FieldsFormatter)
+    formatter = formatter_type("%(message)s")
+    record = logging.makeLogRecord({"msg": "turn_failed", "error_type": "KeyError"})
+
+    assert formatter.format(record) == "turn_failed error_type=KeyError"
+    assert formatter.format(logging.makeLogRecord({"msg": "plain"})) == "plain"
 
 
 def demo_turn(

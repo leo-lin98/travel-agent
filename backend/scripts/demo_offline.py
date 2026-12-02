@@ -16,6 +16,7 @@ for a reply past the script raises ``DemoScriptEndedError`` after one stderr log
 
 import argparse
 import json
+import logging
 import sys
 from collections.abc import Mapping
 from datetime import datetime
@@ -553,9 +554,31 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Attributes every LogRecord has; anything else on a record came from ``extra=``.
+_STANDARD_RECORD_KEYS: Final[frozenset[str]] = frozenset(
+    {*logging.makeLogRecord({}).__dict__, "message", "asctime"}
+)
+
+
+class FieldsFormatter(logging.Formatter):
+    """Appends a record's ``extra=`` fields as ``key=value``, which the stdlib drops."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        fields = " ".join(
+            f"{key}={value}"
+            for key, value in record.__dict__.items()
+            if key not in _STANDARD_RECORD_KEYS
+        )
+        line = super().format(record)
+        return f"{line} {fields}" if fields else line
+
+
 def main() -> None:
     """Serve the demo app on 127.0.0.1 at the given port."""
     port: int = parse_args().port
+    handler = logging.StreamHandler()
+    handler.setFormatter(FieldsFormatter("%(levelname)s %(name)s %(message)s"))
+    logging.basicConfig(handlers=[handler])
     uvicorn.run(build_demo_app(), host=HOST, port=port)
 
 

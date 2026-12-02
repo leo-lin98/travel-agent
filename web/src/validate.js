@@ -3,12 +3,14 @@
  * (ui-contract.md §6, §7; TR1, TR2). They check only what is displayed; the backend stays
  * the authority on everything else in the continuation.
  */
-import { modeName, slotName } from "./format.js";
+import { labelText, modeName, slotName } from "./format.js";
 import { isObject } from "./json.js";
 
 const isText = (value) => typeof value === "string";
 const isList = (value, isItem) => Array.isArray(value) && value.every(isItem);
 const isIds = (value) => isList(value, isText);
+/** Whether `value` is a list of Python-written lines, such as the loosened-request lines. */
+export const isTextList = (value) => isList(value, isText);
 const isTime = (value) => isText(value) && !Number.isNaN(Date.parse(value));
 const isMoney = (value) => isObject(value) && isText(value.amount) && isText(value.currency);
 const hasLabel = (value) => isObject(value) && isText(value.label);
@@ -50,7 +52,12 @@ function isItinerary(itinerary) {
     isTime(itinerary.arrival_at_commitment) &&
     isMoney(itinerary.total_cost) &&
     typeof itinerary.total_includes_estimates === "boolean" &&
-    isList(itinerary.weather_warnings, isText)
+    isList(itinerary.weather_warnings, isText) &&
+    isList(
+      itinerary.visit_duration_labels,
+      (label) => label === null || isText(labelText(label)),
+    ) &&
+    itinerary.visit_duration_labels.length === stops.length
   );
 }
 
@@ -97,7 +104,8 @@ export function isRenderableResult(result, estimateLabels, request) {
   }
 }
 
-/** Whether a result event has a continuation and a result that can be rendered with it. */
+/** Whether a result event has a continuation, loosened lines, and a renderable result. */
 export const isResultEvent = (event) =>
   isObject(event.continuation) &&
+  isTextList(event.loosened) &&
   isRenderableResult(event.result, event.estimate_labels, event.continuation.request);

@@ -23,6 +23,7 @@ from travel_agent.contracts import (
     CostAmountClaim,
     CostItem,
     Estimate,
+    EstimateLabel,
     Evidence,
     Money,
     OpeningAccessClaim,
@@ -374,13 +375,19 @@ def _opening_failure(stop_index: int, key: str, reason: str) -> ConstraintFailur
 # --- row 6: visit duration ---------------------------------------------------------
 
 
-def _required_minutes(evidence: tuple[Evidence, ...], key: str, context: _Context) -> int | None:
-    """Evidenced visit minutes: max of sourced findings, else max of estimates (RC6)."""
-    applicable = tuple(
+def _duration_evidence(
+    evidence: tuple[Evidence, ...], key: str, context: _Context
+) -> tuple[Evidence, ...]:
+    return tuple(
         item
         for item in evidence
         if isinstance(item.claim, VisitDurationClaim) and _applies_to_place(item, key, context)
     )
+
+
+def _required_minutes(evidence: tuple[Evidence, ...], key: str, context: _Context) -> int | None:
+    """Evidenced visit minutes: max of sourced findings, else max of estimates (RC6)."""
+    applicable = _duration_evidence(evidence, key, context)
     sourced = tuple(
         item.claim.minutes
         for item in applicable
@@ -393,6 +400,31 @@ def _required_minutes(evidence: tuple[Evidence, ...], key: str, context: _Contex
     )
     tier = sourced or estimated
     return max(tier) if tier else None
+
+
+def _visit_duration_label(
+    evidence: tuple[Evidence, ...], stop: ActivityStop, context: _Context
+) -> EstimateLabel | None:
+    """The label behind a passing stop's required duration; None when sourced (R10, RC6).
+
+    Among estimates tied at the required minutes, "AI best guess" wins, as in the UI.
+    """
+    applicable = _duration_evidence(evidence, stop_key(stop), context)
+    if any(isinstance(item, SourcedFinding) for item in applicable):
+        return None
+    required = _required_minutes(evidence, stop_key(stop), context)
+    labels = {
+        item.label
+        for item in applicable
+        if isinstance(item, Estimate)
+        and isinstance(item.claim, VisitDurationClaim)
+        and item.claim.minutes == required
+    }
+    return (
+        EstimateLabel.AI_BEST_GUESS
+        if EstimateLabel.AI_BEST_GUESS in labels
+        else EstimateLabel.ESTIMATE
+    )
 
 
 def _check_visit_duration(
@@ -520,9 +552,22 @@ def _schedule(
 
 
 def _check_cost_item(
-    cost_index: int, cost: CostItem, by_id: dict[str, Evidence], context: _Context
+    cost_index: int,
+    cost: CostItem,
+    by_id: dict[str, Evidence],
+    fare_ids: frozenset[str],
+    context: _Context,
 ) -> ConstraintFailure | bool:
-    """Return a failure, or whether the item's matching evidence is only estimates."""
+    """Return a failure, or whether the item's matching evidence is only estimates.
+
+    ``fare_ids`` are the ids transit legs cite; their fares are already in the total.
+    """
+    if not fare_ids.isdisjoint(cost.evidence_ids):
+        return _failure(
+            ConstraintId.MISSING_EVIDENCE,
+            "This cost cites a transit leg's fare, which the leg already adds to the total.",
+            {"reason": "fare_counted_twice", "cost_index": str(cost_index)},
+        )
     claims = tuple(
         (item, item.claim)
         for item in (by_id[i] for i in cost.evidence_ids if i in by_id)
@@ -653,8 +698,15 @@ def _check_costs(
 ) -> _CostOutcome:
     """Validate every price and the currency, then compute the total once when all pass."""
     by_id = {item.evidence_id: item for item in evidence}
+    fare_ids = frozenset(
+        evidence_id
+        for leg in candidate.legs
+        if leg.mode == TransportMode.PUBLIC_TRANSIT
+        for evidence_id in leg.evidence_ids
+    )
     item_results = tuple(
-        _check_cost_item(index, cost, by_id, context) for index, cost in enumerate(candidate.costs)
+        _check_cost_item(index, cost, by_id, fare_ids, context)
+        for index, cost in enumerate(candidate.costs)
     )
     transit_results = tuple(
         _check_transit_leg(index, leg, by_id, context)
@@ -816,4 +868,7 @@ def check_candidate(
         total_cost=costs.total,
         total_includes_estimates=costs.includes_estimates,
         weather_warnings=_weather_warnings(evidence, context),
+        visit_duration_labels=tuple(
+            _visit_duration_label(evidence, stop, context) for stop in candidate.stops
+        ),
     )

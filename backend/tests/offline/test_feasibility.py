@@ -21,6 +21,7 @@ from travel_agent.contracts import (
     CheckedItinerary,
     ConstraintFailure,
     ConstraintId,
+    EstimateLabel,
     Evidence,
     PlanningRequest,
     TurnResult,
@@ -854,6 +855,37 @@ def test_sourced_duration_takes_precedence_over_a_best_guess() -> None:
     checked(park_with_duration(60, items))
 
 
+def plain_duration(minutes: int) -> Doc:
+    claim: Doc = {"kind": "visit_duration", "minutes": minutes}
+    return estimate(
+        "ev-park-estimate", "visit_duration", "estimate", scope(PARK, DAY_FROM, DAY_UNTIL), claim
+    )
+
+
+def test_sourced_duration_is_not_labelled() -> None:
+    items = [duration("ev-park-duration", OTHER_WEB, PARK, 45), ai_duration(90)]
+
+    assert checked(park_with_duration(60, items)).visit_duration_labels == (None,)
+
+
+def test_best_guess_duration_is_labelled() -> None:
+    result = checked(park_with_duration(60, [ai_duration(45)]))
+
+    assert result.visit_duration_labels == (EstimateLabel.AI_BEST_GUESS,)
+
+
+def test_estimated_duration_is_labelled_an_estimate() -> None:
+    result = checked(park_with_duration(60, [plain_duration(45), ai_duration(30)]))
+
+    assert result.visit_duration_labels == (EstimateLabel.ESTIMATE,)
+
+
+def test_best_guess_label_wins_a_tie_at_the_required_minutes() -> None:
+    result = checked(park_with_duration(60, [plain_duration(45), ai_duration(45)]))
+
+    assert result.visit_duration_labels == (EstimateLabel.AI_BEST_GUESS,)
+
+
 def test_duration_for_another_place_is_not_used() -> None:
     result = park_with_duration(60, [duration("ev-park-duration", OTHER_WEB, OTHER_PLACE, 60)])
 
@@ -1244,6 +1276,24 @@ def test_leg_citing_the_same_fare_twice_counts_it_once() -> None:
     result = checked(run(request_doc(), candidate, evidence))
 
     assert result.total_cost.amount == Decimal("700")
+
+
+def test_cost_item_citing_a_transit_legs_fare_is_rejected() -> None:
+    # The leg already adds the fare; a cost item citing it too would count it twice.
+    candidate = replaced(
+        transit_candidate([]),
+        ("costs",),
+        [
+            cost("Park admission", "500", "JPY", ["ev-park-price"]),
+            cost("Metro fare", "200", "JPY", ["ev-fare"]),
+        ],
+    )
+
+    result = run(request_doc(), candidate, transit_evidence())
+
+    failure = only_failure(result, ConstraintId.MISSING_EVIDENCE)
+    assert failure.inputs["reason"] == "fare_counted_twice"
+    assert failure.inputs["cost_index"] == "1"
 
 
 def test_transit_fare_in_another_currency_from_the_budget_is_rejected() -> None:

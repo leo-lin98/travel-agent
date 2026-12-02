@@ -593,6 +593,7 @@ class CheckedItinerary(_Contract):
     total_cost: Money
     total_includes_estimates: bool
     weather_warnings: tuple[FreeText, ...]
+    visit_duration_labels: tuple[EstimateLabel | None, ...]
 
     @field_validator("leave_by")
     @classmethod
@@ -608,6 +609,20 @@ class CheckedItinerary(_Contract):
                     f"(starting location plus each stop); got {len(leave_by)}"
                 )
         return leave_by
+
+    @field_validator("visit_duration_labels")
+    @classmethod
+    def _label_per_stop(
+        cls, labels: tuple[EstimateLabel | None, ...], info: ValidationInfo
+    ) -> tuple[EstimateLabel | None, ...]:
+        """One entry per stop; None when the stop's duration rests on a sourced finding (R10)."""
+        candidate = info.data.get("candidate")
+        if isinstance(candidate, CandidateItinerary) and len(labels) != len(candidate.stops):
+            raise ValueError(
+                f"visit_duration_labels must have {len(candidate.stops)} entries, "
+                f"one per stop; got {len(labels)}"
+            )
+        return labels
 
 
 class ValidatedOption(_Contract):
