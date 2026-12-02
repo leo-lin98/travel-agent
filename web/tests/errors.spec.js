@@ -143,7 +143,7 @@ for (const [kind, result] of Object.entries(INJECTED)) {
       };
       const lines = [
         { type: "status", status: "Researching" },
-        { type: "result", result, continuation, estimate_labels: {} },
+        { type: "result", result, continuation, estimate_labels: {}, loosened: [] },
       ];
       return route.fulfill({
         status: 200,
@@ -229,6 +229,7 @@ const MALFORMED_RESULT_EVENTS = {
     result: { kind: "validated_options", message: "Here are your options.", options: "none" },
     continuation,
     estimate_labels: {},
+    loosened: [],
   }),
   missing_continuation: () => ({
     type: "result",
@@ -238,6 +239,7 @@ const MALFORMED_RESULT_EVENTS = {
       questions: [{ topic: "start_location", question: "Where will you start?" }],
     },
     estimate_labels: {},
+    loosened: [],
   }),
 };
 

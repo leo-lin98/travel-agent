@@ -123,6 +123,7 @@ test("typed messages complete the planning flow with distinct options and every 
   expect(stored.last_result).toEqual({
     result: secondEvent.result,
     estimate_labels: secondEvent.estimate_labels,
+    loosened: secondEvent.loosened,
   });
 });
 

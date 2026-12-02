@@ -1,7 +1,7 @@
 /** Pure reading and writing of the stored conversation (interface-contract.md §3, O4). */
 import { isObject, parseJson } from "./json.js";
 import { FRESH_CONTINUATION } from "./request.js";
-import { isRenderableResult } from "./validate.js";
+import { isRenderableResult, isTextList } from "./validate.js";
 
 export const STORAGE_KEY = "travel-agent.conversation";
 
@@ -16,6 +16,7 @@ function isStoredResult(lastResult, continuation) {
   return (
     isObject(lastResult) &&
     isObject(lastResult.estimate_labels) &&
+    isTextList(lastResult.loosened) &&
     isRenderableResult(
       lastResult.result,
       lastResult.estimate_labels,
@@ -41,8 +42,11 @@ export function readStored(raw) {
 }
 
 /** The value stored after a result event, with exactly the two contract keys. */
-export function storedValue(continuation, result, estimateLabels) {
-  return JSON.stringify({ continuation, last_result: { result, estimate_labels: estimateLabels } });
+export function storedValue(continuation, result, estimateLabels, loosened) {
+  return JSON.stringify({
+    continuation,
+    last_result: { result, estimate_labels: estimateLabels, loosened },
+  });
 }
 
 /** The chat messages of a possibly invalid continuation that can be shown. */

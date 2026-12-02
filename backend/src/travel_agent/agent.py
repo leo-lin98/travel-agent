@@ -11,6 +11,7 @@ model. All state is request-scoped: it is rebuilt on every turn and never persis
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, TypedDict, TypeIs
 from zoneinfo import ZoneInfo
@@ -41,6 +42,7 @@ from travel_agent.contracts import (
     MAX_TRANSFERS,
     MAX_UNRESOLVED_QUESTIONS,
     ActivityStop,
+    Budget,
     CandidateItinerary,
     ChatMessage,
     ChatRole,
@@ -668,6 +670,7 @@ class TurnOutcome(_Model):
     redundant_research_calls: Annotated[int, Field(ge=0)]
     validation_feedback: tuple[ValidationFeedback, ...]
     evidence: tuple[Evidence, ...]
+    loosened: tuple[FreeText, ...]
 
 
 class ContinuationOverflowError(ValueError):
@@ -727,7 +730,8 @@ _TOOLS: Final[tuple[_ToolDefinition, ...]] = (
     _ToolDefinition(
         "check_candidate",
         "Have Python check one candidate itinerary. A rejection lists every failure so the "
-        "candidate can be repaired.",
+        "candidate can be repaired. Costs list activity spending only: Python adds transit "
+        "fares (cited on the leg) and taxi fares itself, so never list transport as a cost.",
         CheckCandidateArgs,
     ),
     _ToolDefinition(
@@ -1712,6 +1716,56 @@ def require_room(continuation: ContinuationPayload, user_message: ChatMessage) -
         )
 
 
+def _money_text(amount: Decimal, currency: str | None) -> str:
+    return f"{currency} {amount}" if currency is not None else str(amount)
+
+
+def _mode_names(modes: tuple[TransportMode, ...]) -> str:
+    return ", ".join(mode.value.replace("_", " ") for mode in modes)
+
+
+def _budget_loosened(before: Budget | None, after: Budget | None) -> tuple[str, ...]:
+    """A removed budget, a changed currency, or a higher amount; resolving a currency is not."""
+    if before is None:
+        return ()
+    was = _money_text(before.amount, before.currency)
+    if after is None:
+        return (f"Budget limit removed (was {was}).",)
+    now = _money_text(after.amount, after.currency or before.currency)
+    if before.currency is not None and after.currency not in (None, before.currency):
+        return (f"Budget limit changed from {was} to {now}.",)
+    if after.amount > before.amount:
+        return (f"Budget limit raised from {was} to {now}.",)
+    return ()
+
+
+def _modes_loosened(
+    before: tuple[TransportMode, ...], after: tuple[TransportMode, ...]
+) -> tuple[str, ...]:
+    """No modes means any mode, so an empty ``after`` after a limited ``before`` widens it."""
+    if not before:
+        return ()
+    if not after:
+        return (f"Transport is no longer limited (was: {_mode_names(before)}).",)
+    added = tuple(mode for mode in after if mode not in before)
+    return (f"Transport now also allows: {_mode_names(added)}.",) if added else ()
+
+
+def loosened_request(before: PlanningRequest, after: PlanningRequest) -> tuple[str, ...]:
+    """Describe every way ``after`` is looser than ``before``, for the user to see.
+
+    Python cannot tell a change the user asked for from a model mistake, so loosening is
+    allowed but always shown (decision 2026-11-30). A reworded constraint counts as removed.
+    """
+    kept = frozenset(after.constraints)
+    removed = tuple(dict.fromkeys(text for text in before.constraints if text not in kept))
+    return (
+        *_budget_loosened(before.budget, after.budget),
+        *(f"Requirement removed: {text}" for text in removed),
+        *_modes_loosened(before.transport_modes, after.transport_modes),
+    )
+
+
 def _opening_history(
     continuation: ContinuationPayload,
     user_message: ChatMessage,
@@ -1796,4 +1850,5 @@ def run_turn(
         redundant_research_calls=final.redundant_research_calls,
         validation_feedback=final.feedback,
         evidence=final.evidence,
+        loosened=loosened_request(continuation.request, final.request),
     )

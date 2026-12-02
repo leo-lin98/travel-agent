@@ -43,6 +43,13 @@ export function modeName(mode) {
   return MODE_NAMES[mode];
 }
 
+const LABEL_TEXT = { estimate: "Estimate", ai_best_guess: "AI best guess" };
+
+/** The display text of one estimate label, or null for none (R10, R13). */
+export function labelText(label) {
+  return label === null ? null : LABEL_TEXT[label];
+}
+
 /**
  * The estimate label for an item citing `evidenceIds`, or null when none is labelled.
  * "AI best guess" wins over "Estimate" (ui-contract.md §5).
@@ -52,7 +59,7 @@ export function estimateLabelText(evidenceIds, estimateLabels) {
     .filter((id) => Object.hasOwn(estimateLabels, id))
     .map((id) => estimateLabels[id]);
   if (labels.includes("ai_best_guess")) {
-    return "AI best guess";
+    return labelText("ai_best_guess");
   }
-  return labels.includes("estimate") ? "Estimate" : null;
+  return labels.includes("estimate") ? labelText("estimate") : null;
 }

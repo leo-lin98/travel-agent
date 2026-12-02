@@ -40,7 +40,8 @@
         "arrival_at_commitment": "2026-11-20T18:45:00+09:00",
         "total_cost": {"amount": "2080", "currency": "JPY"},
         "total_includes_estimates": true,
-        "weather_warnings": ["Light rain is forecast from 17:00; the garden is outdoors."]
+        "weather_warnings": ["Light rain is forecast from 17:00; the garden is outdoors."],
+        "visit_duration_labels": [null, null]
       },
       "labels": ["ai_recommended"],
       "recommendation_reason": "Matches your garden and coffee requests with a short walk between them."

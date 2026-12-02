@@ -36,6 +36,7 @@ from travel_agent.contracts import (
     ContinuationPayload,
     Estimate,
     EstimateLabel,
+    FreeText,
     IanaTimezone,
     Location,
     TurnResult,
@@ -150,6 +151,7 @@ class _ResultEvent(_Model):
     result: TurnResult
     continuation: ContinuationPayload
     estimate_labels: dict[str, EstimateLabel]
+    loosened: tuple[FreeText, ...]
 
 
 class _ErrorEvent(_Model):
@@ -217,6 +219,7 @@ async def _terminal_line(
                 result=outcome.result,
                 continuation=outcome.continuation,
                 estimate_labels=_estimate_labels(outcome),
+                loosened=outcome.loosened,
             )
         )
     except Exception as error:

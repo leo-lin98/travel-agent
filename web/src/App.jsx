@@ -75,15 +75,15 @@ export default function App() {
         failTurn(message, uiError("internal_error"));
         return;
       }
-      const { continuation, result, estimate_labels: estimateLabels } = outcome;
+      const { continuation, result, estimate_labels: estimateLabels, loosened } = outcome;
       globalThis.sessionStorage.setItem(
         STORAGE_KEY,
-        storedValue(continuation, result, estimateLabels),
+        storedValue(continuation, result, estimateLabels, loosened),
       );
       setSaved({
         readable: true,
         continuation,
-        lastResult: { result, estimate_labels: estimateLabels },
+        lastResult: { result, estimate_labels: estimateLabels, loosened },
       });
       setError(null);
     } catch (failure) {

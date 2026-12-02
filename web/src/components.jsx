@@ -34,6 +34,7 @@ function Step({ step, timeZone }) {
     <>
       <strong>{step.label}</strong> {step.verb}{" "}
       <time dateTime={step.time}>{formatTime(step.time, timeZone)}</time>
+      {step.estimate !== null && <span className="estimate"> {step.estimate}</span>}
     </>
   );
 }
@@ -83,8 +84,28 @@ function Option({ option, request, estimateLabels }) {
   );
 }
 
-/** The questions, retry question, or options of the last result; nothing for other kinds. */
+/**
+ * What the last turn loosened in the request (budget, requirements, transport), then the result.
+ * Python allows loosening but it is always shown, so a model mistake cannot hide it.
+ */
 export function LastResult({ lastResult, request }) {
+  const loosened = lastResult?.loosened ?? [];
+  return (
+    <>
+      {loosened.length > 0 && (
+        <ul aria-label="Changes to your request" className="warning">
+          {loosened.map((line, index) => (
+            <li key={index}>{line}</li>
+          ))}
+        </ul>
+      )}
+      <ResultBody lastResult={lastResult} request={request} />
+    </>
+  );
+}
+
+/** The questions, retry question, or options of the last result; nothing for other kinds. */
+function ResultBody({ lastResult, request }) {
   const result = lastResult?.result;
   switch (result?.kind) {
     case "clarification":

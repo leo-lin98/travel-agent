@@ -73,6 +73,7 @@ from travel_agent.agent import (
     WeatherPeriod,
     WebPage,
     WebSearchObservation,
+    loosened_request,
     run_turn,
 )
 from travel_agent.contracts import (
@@ -3444,3 +3445,90 @@ def test_device_location_is_not_applied_to_the_request_without_the_model() -> No
     outcome = run_turn(start, USER_TEXT, USER_TZ, DEVICE_LOCATION, h.dependencies, GENEROUS)
 
     assert outcome.continuation.request == start.request
+
+
+# --- loosened requests are shown to the user, never applied silently -------------------------
+
+
+def planning(
+    budget: Doc | None, transport_modes: list[str], constraints: list[str]
+) -> PlanningRequest:
+    document = request_doc(at("19:00"), budget, transport_modes, constraints)
+    return PlanningRequest.model_validate_json(json.dumps(document))
+
+
+TIGHT = planning(jpy_budget("3000"), ["walking"], ["Include a garden", "Somewhere quiet"])
+
+
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        (
+            planning(None, ["walking"], ["Include a garden", "Somewhere quiet"]),
+            ["Budget limit removed (was JPY 3000)."],
+        ),
+        (
+            planning(jpy_budget("5000"), ["walking"], ["Include a garden", "Somewhere quiet"]),
+            ["Budget limit raised from JPY 3000 to JPY 5000."],
+        ),
+        (
+            planning(
+                {"amount": "30", "currency": "USD"},
+                ["walking"],
+                ["Include a garden", "Somewhere quiet"],
+            ),
+            ["Budget limit changed from JPY 3000 to USD 30."],
+        ),
+        (
+            planning(jpy_budget("3000"), ["walking"], ["Somewhere quiet"]),
+            ["Requirement removed: Include a garden"],
+        ),
+        (
+            planning(jpy_budget("3000"), [], ["Include a garden", "Somewhere quiet"]),
+            ["Transport is no longer limited (was: walking)."],
+        ),
+        (
+            planning(
+                jpy_budget("3000"),
+                ["walking", "taxi_rideshare"],
+                ["Include a garden", "Somewhere quiet"],
+            ),
+            ["Transport now also allows: taxi rideshare."],
+        ),
+    ],
+    ids=[
+        "budget-removed",
+        "budget-raised",
+        "currency-changed",
+        "constraint-removed",
+        "modes-unlimited",
+        "mode-added",
+    ],
+)
+def test_each_loosening_is_described(after: PlanningRequest, expected: list[str]) -> None:
+    assert list(loosened_request(TIGHT, after)) == expected
+
+
+def test_tightening_or_resolving_a_request_is_not_loosening() -> None:
+    no_currency = planning({"amount": "3000", "currency": None}, [], [])
+    tighter = planning(
+        jpy_budget("2000"), ["walking"], ["Include a garden", "Somewhere quiet", "x"]
+    )
+
+    assert loosened_request(no_currency, planning(jpy_budget("3000"), [], [])) == ()
+    assert loosened_request(TIGHT, tighter) == ()
+    assert loosened_request(planning(None, [], []), TIGHT) == ()
+
+
+def test_a_turn_that_drops_the_budget_reports_it() -> None:
+    dropped = cast(Doc, replaced(garden_request(), ("budget",), None))
+    replies = [
+        reply(update("u", dropped)),
+        reply(clarify("c", "Which garden?", [("other", "Any garden in mind?")])),
+    ]
+    h = harness(replies)
+
+    outcome = run(h, continuation([], garden_request()), USER_TEXT)
+
+    assert outcome.loosened == ("Budget limit removed (was JPY 3000).",)
+    assert outcome.continuation.request.budget is None

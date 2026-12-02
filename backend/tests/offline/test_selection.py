@@ -92,6 +92,7 @@ def checked_from(
         "total_cost": {"amount": total, "currency": currency},
         "total_includes_estimates": False,
         "weather_warnings": [],
+        "visit_duration_labels": [None] * len(stops),
     }
     return CheckedItinerary.model_validate_json(json.dumps(document))
 
