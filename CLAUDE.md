@@ -8,11 +8,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current State
 
-Phases 0–2 are implemented in the backend: `pyproject.toml` and `uv.lock`, the typed contracts (`contracts.py`), Python feasibility checks (`feasibility.py`), option selection (`selection.py`), the LangGraph agent loop with typed tools, execution limits, and the Python final gate (`agent.py`), the offline replay script for single cases and multi-turn conversations (`scripts/replay.py`), and their tests in `backend/tests/offline/`. Agent tests use scripted model and provider doubles (`agent_doubles.py`); no real provider connector exists yet. Everything else is still a 0-byte placeholder or `.gitkeep`: `api.py`, `security.py`, `telemetry.py`, `providers/`, `scripts/evaluate.py`, `backend/tests/online/`, and all of `web/` and `deploy/`, including `package.json` and `Dockerfile`. The root `.gitignore` excludes `docs/`, `artifacts/`, `backend/tests/cassettes/`, and `.DS_Store`, so the planning documents exist locally but are not committed. Feature implementation needs explicit user authorization.
+Phases 0–2 are implemented in the backend: `pyproject.toml` and `uv.lock`, the typed contracts (`contracts.py`), Python feasibility checks (`feasibility.py`), option selection (`selection.py`), the LangGraph agent loop with typed tools, execution limits, and the Python final gate (`agent.py`), the offline replay script for single cases and multi-turn conversations (`scripts/replay.py`), and their tests in `backend/tests/offline/`. Agent tests use scripted model and provider doubles (`agent_doubles.py`). Phase 3 added the FastAPI app (`api.py`), the offline demo script, and the React chat in `web/`. Phase 4 added the provider connectors in `providers/` (Google Maps, Tavily, Open-Meteo, and ElevenLabs over `httpx`; OpenAI through the OpenAI SDK) with offline tests and user-run live checks in `backend/tests/online/`; they are not yet wired into a runnable live app (Phase 5). Still placeholders: `security.py`, `telemetry.py`, `scripts/evaluate.py`, and `deploy/`. The root `.gitignore` excludes `docs/`, `artifacts/`, `backend/tests/cassettes/`, and `.DS_Store`, so the planning documents exist locally but are not committed. Feature implementation needs explicit user authorization.
 
 ## Commands
 
-The offline suite, single-test, and replay commands below work now. The live checks are targets for Phases 4 and 5 and do not exist yet. `README.md` lists setup, lint, format, and type-check commands. Run backend commands from the repository root.
+The offline suite, single-test, and replay commands below work now, as does the Phase 4 live connector check, which the user runs because it calls real providers. The Phase 5 evaluation command does not exist yet. `README.md` lists setup, lint, format, and type-check commands. Run backend commands from the repository root.
 
 ```bash
 # Offline suite (no network or provider keys)
@@ -40,9 +40,9 @@ V1 is a website chat feature that fills one same-day gap before one fixed commit
 
 **Request flow:**
 
-1. The React client sends a turn with its `sessionStorage` context to FastAPI (`api.py`). Speech-to-text uses ElevenLabs, but its transport is not yet defined.
+1. The React client sends a turn with its `sessionStorage` context to FastAPI (`api.py`). Speech-to-text uses ElevenLabs; the browser sends one recorded clip per message to `POST /api/transcribe`.
 2. FastAPI validates the context as untrusted input and rebuilds request-scoped state.
-3. The loop (`agent.py`) calls OpenAI and the connectors in `providers/` (Google Maps, Tavily, Open-Meteo).
+3. The loop (`agent.py`) calls OpenAI and the connectors in `providers/` (Google Maps, Tavily, Open-Meteo); the ElevenLabs connector implements the `Transcriber` that `api.py` takes.
 4. Proposals go to `feasibility.py`. Failures return to the loop as structured feedback, so the model can repair them within the execution budget.
 5. `selection.py` picks only from validated candidates, in order: AI Recommended, then Cheapest of the remainder, then best 50/50 travel score of the remainder.
 
@@ -59,7 +59,7 @@ A turn ends in one of four distinct results: clarification, validated options, n
 
 - Phases run in order across three buckets: Offline (0–3), Online (4–5), and Deployment (6–7). Each phase must be verifiable without later phases and must leave a report in `artifacts/`.
 - Offline tests use synthetic fixtures and fixed clocks, and they fail on any outbound network call. They do not establish live model quality or provider availability.
-- Some work is blocked until its gate in `docs/plan.md` clears. Google Maps data permissions block live Phase 4 integration, and the trace-field policy blocks content-bearing traces in Phase 5. Do not assume Maps responses may be passed to the model, stored, or traced.
+- Some work is blocked until its gate in `docs/plan.md` clears. The trace-field policy blocks content-bearing traces in Phase 5. Maps data may reach the model, browser, or traces only as `docs/architecture.md#provider-data-permissions` allows; do not pass Maps responses on, store them, or trace them beyond that.
 
 ## Where to Look
 

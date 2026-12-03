@@ -121,12 +121,12 @@ def route_key(origin: Location, destination: Location, mode: TransportMode) -> R
 
 
 class ScriptedMaps:
-    """Answers scripted place queries (a None place means Maps has no match) and routes."""
+    """Answers scripted place queries and routes; a None value means Maps has no match."""
 
     def __init__(
         self,
         places_by_query: Mapping[str, MapsPlace | None],
-        routes: Mapping[RouteKey, MapsRoute],
+        routes: Mapping[RouteKey, MapsRoute | None],
     ) -> None:
         self._places_by_query = dict(places_by_query)
         self._routes = dict(routes)
@@ -139,7 +139,9 @@ class ScriptedMaps:
             raise UnscriptedCallError(f"unscripted place query {query!r}")
         return self._places_by_query[query]
 
-    def route(self, origin: Location, destination: Location, mode: TransportMode) -> MapsRoute:
+    def route(
+        self, origin: Location, destination: Location, mode: TransportMode
+    ) -> MapsRoute | None:
         key = route_key(origin, destination, mode)
         self.route_requests.append(key)
         if key not in self._routes:
@@ -157,7 +159,9 @@ class FailingMaps:
         self.calls += 1
         raise ProviderError("synthetic maps outage")
 
-    def route(self, origin: Location, destination: Location, mode: TransportMode) -> MapsRoute:
+    def route(
+        self, origin: Location, destination: Location, mode: TransportMode
+    ) -> MapsRoute | None:
         self.calls += 1
         raise ProviderError("synthetic maps outage")
 

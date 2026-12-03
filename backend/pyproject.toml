@@ -5,7 +5,10 @@ description = "Travel-planning chat feature backend"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.165,<1",
+    "httpx>=0.28,<1",
+    "httpx2>=2.16,<3",
     "langgraph>=1,<2",
+    "openai>=3.63,<4",
     "pydantic>=2,<3",
     "tzdata",
     "uvicorn>=0.54,<1",
@@ -13,7 +16,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx2",
     "pyright",
     "pytest",
     "pytest-socket",

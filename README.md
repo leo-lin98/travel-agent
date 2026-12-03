@@ -4,7 +4,7 @@ A travel-planning chat feature for the website.
 
 Project documentation lives in [`docs/`](docs/), starting with the [requirements](docs/requirements.md), [implementation plan](docs/plan.md), [architecture](docs/architecture.md), [hosting decisions](docs/hosting.md), and [decision log](docs/decisions.md). Individual phase documents live in [docs/phased-development/](docs/phased-development/), linked in order from the plan.
 
-The [planned files and directories](docs/plan.md#project-structure-and-configuration) are scaffolded, and empty folders contain `.gitkeep` markers so Git preserves the structure. Phases 0–2 are implemented in `backend/`: contracts, feasibility checks, option selection, the LangGraph agent loop, and the replay script, with offline tests. The other files are still empty placeholders filled in by their owning phases.
+The [planned files and directories](docs/plan.md#project-structure-and-configuration) are scaffolded, and empty folders contain `.gitkeep` markers so Git preserves the structure. Phases 0–4 are implemented: contracts, feasibility checks, option selection, the LangGraph agent loop, the replay script, the local website chat, and the provider connectors, with offline tests and user-run live connector checks. The other files are still empty placeholders filled in by their owning phases.
 
 ```text
 backend/
@@ -36,6 +36,7 @@ uv run --project backend pytest backend/tests/offline/test_agent.py -q --junitxm
 uv run --project backend python backend/scripts/replay.py --case backend/tests/fixtures/replan_conversation.json --output artifacts/phase-2-example.json   # scripted multi-turn conversation replay
 uv run --project backend pytest backend/tests/offline/test_api.py -q --junitxml=artifacts/phase-3-api.xml
 uv run --project backend python backend/scripts/demo_offline.py --port 8765   # offline demo backend on 127.0.0.1 only
+uv run --project backend pytest backend/tests/offline/test_providers.py backend/tests/offline/test_openai_model.py -q --junitxml=artifacts/phase-4-offline.xml   # provider connectors against mocked transports
 uv run --project backend ruff check backend   # lint
 uv run --project backend ruff format --check backend
 uv run --project backend pyright -p backend   # strict type check of backend/src, backend/tests, and backend/scripts
@@ -48,6 +49,16 @@ Offline tests run with `--disable-socket --allow-unix-socket`, so any TCP or UDP
 `replay.py` tells a revision case from a conversation case by the file's keys, so both use the same `--case` and `--output` options. A conversation case runs each turn through the agent loop with a scripted model, scripted providers, and a fixed clock. It exits with an error and writes no report if the loop makes a request the script does not cover or leaves scripted replies unused.
 
 `demo_offline.py` serves the chat API (`POST /api/turn`, `POST /api/transcribe`) with a scripted model, scripted providers, a fixed clock, and a fake transcriber. It needs no network or provider keys, reads no environment variables, and always binds `127.0.0.1`; `--port` is required. The model follows a fixed two-turn script whatever the user types: a clarification, then three validated options. A third turn in one conversation ends with an `internal_error` stream event and a `demo_script_ended` line on stderr; start a new conversation to replay it.
+
+### Provider connectors and live checks
+
+The connectors in `backend/src/travel_agent/providers/` (Google Maps, Tavily, Open-Meteo, ElevenLabs, OpenAI) take an injected `httpx.Client` (OpenAI: `httpx2.Client`, which the OpenAI SDK requires), their API key, and explicit timeout and retry settings; they read no environment variables. Only the live checks read keys, from `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, `TAVILY_API_KEY`, and `ELEVENLABS_API_KEY` (Open-Meteo needs none). A missing key fails its check.
+
+The live checks call the real providers and **incur API charges**. Only the user runs them; agents and the default offline suite never do. Run them in their own invocation, separate from the offline suite:
+
+```bash
+uv run --project backend pytest backend/tests/online/test_providers.py -q --junitxml=artifacts/phase-4-live.xml   # user-run, billable
+```
 
 ## Frontend setup and checks
 
