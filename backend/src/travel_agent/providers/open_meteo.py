@@ -51,6 +51,7 @@ class OpenMeteoWeather:
                 "longitude": point.longitude,
                 "hourly": "precipitation_probability",
                 "timezone": "UTC",
+                "past_days": 1,  # a gap that began before UTC midnight still gets its hours
             },
             timeout=self._retry.timeout_seconds,
         )

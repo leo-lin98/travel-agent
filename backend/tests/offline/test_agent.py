@@ -2107,6 +2107,28 @@ def test_each_maps_opening_day_is_backend_evidence_for_the_place() -> None:
     )
 
 
+def test_finding_the_same_place_again_adds_no_more_maps_evidence() -> None:
+    clock = ManualClock(CLOCK_START)
+    place = maps_place(
+        GARDEN, "Synthetic Quiet Garden", GARDEN_LAT, GARDEN_LNG, CLOSED_TODAY_OPEN_TOMORROW
+    )
+    h = harness_with(
+        clock,
+        ScriptedModel(
+            [reply(find("f1", Q_GARDEN)), reply(find("f2", Q_GARDEN)), reply(no_fit("n"))],
+            clock,
+            0,
+        ),
+        ScriptedWebResearch(PAGES, clock, 0),
+        ScriptedMaps({Q_GARDEN: place}, ROUTES),
+    )
+
+    outcome = run(h, continuation([], simple_request()), USER_TEXT)
+
+    assert [item.evidence_id for item in outcome.evidence] == ["maps-1", "maps-2"]
+    assert result_for(h.model, "f2") == result_for(h.model, "f1")
+
+
 def test_a_place_without_maps_hours_is_unverified_not_closed() -> None:
     h, _ = run_with_garden_openings([])
 

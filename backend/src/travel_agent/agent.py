@@ -1100,6 +1100,8 @@ def _find_place(run: _Run, args: FindPlaceArgs, context: _TurnContext) -> _Handl
             ),
             run,
         )
+    if (known := run.places.get(place.place_id)) is not None:  # its hours are already evidence
+        return _Handled(PlaceObservation(kind="place_found", place=known), run)
     location = Location(
         label=place.label,
         latitude=place.latitude,

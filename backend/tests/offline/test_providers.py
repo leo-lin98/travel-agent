@@ -889,6 +889,12 @@ def test_forecast_hours_align_to_the_window_and_rain_is_above_70_percent() -> No
     assert params["timezone"] == "UTC"
 
 
+def test_forecast_asks_for_yesterday_so_a_window_from_before_utc_midnight_is_covered() -> None:
+    _, transport = forecast_with(FORECAST)
+
+    assert transport.requests[0].url.params["past_days"] == "1"
+
+
 def test_forecast_periods_carry_source_and_retrieval_time() -> None:
     transport = mock({METEO: json_reply(200, FORECAST)})
 
