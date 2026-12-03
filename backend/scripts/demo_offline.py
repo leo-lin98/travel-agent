@@ -97,19 +97,21 @@ def _place(location: _Doc, opens: str, closes: str) -> MapsPlace:
             **{key: location[key] for key in ("place_id", "label", "latitude", "longitude")},
             "maps_url": f"https://maps.google.com/?q=place_id:{location['place_id']}",
             "retrieved_at": _RETRIEVED,
-            "opening": {
-                "claim": {
-                    "kind": "opening_access",
-                    "status": "open",
-                    "open_intervals": [
-                        {
-                            "opens_at": f"{_DAY}T{opens}:00+09:00",
-                            "closes_at": f"{_DAY}T{closes}:00+09:00",
-                        }
-                    ],
-                },
-                **_ALL_DAY,
-            },
+            "openings": [
+                {
+                    "claim": {
+                        "kind": "opening_access",
+                        "status": "open",
+                        "open_intervals": [
+                            {
+                                "opens_at": f"{_DAY}T{opens}:00+09:00",
+                                "closes_at": f"{_DAY}T{closes}:00+09:00",
+                            }
+                        ],
+                    },
+                    **_ALL_DAY,
+                }
+            ],
         },
     )
 

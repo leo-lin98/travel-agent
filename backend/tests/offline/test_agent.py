@@ -449,8 +449,13 @@ PAGES: dict[str, tuple[WebPage, ...]] = {
 }
 
 
+def all_day(claim: Doc) -> Doc:
+    """A Maps opening for the whole outing day."""
+    return {"claim": claim, "applies_from": at("00:00"), "applies_until": at("23:59")}
+
+
 def maps_place(
-    place_id: str, label: str, latitude: float, longitude: float, opening: Doc | None
+    place_id: str, label: str, latitude: float, longitude: float, openings: list[Doc]
 ) -> MapsPlace:
     document = {
         "place_id": place_id,
@@ -459,21 +464,27 @@ def maps_place(
         "longitude": longitude,
         "maps_url": f"https://maps.google.com/?q=place_id:{place_id}",
         "retrieved_at": at("14:35"),
-        "opening": None
-        if opening is None
-        else {"claim": opening, "applies_from": at("00:00"), "applies_until": at("23:59")},
+        "openings": openings,
     }
     return MapsPlace.model_validate_json(json.dumps(document))
 
 
 GARDEN_ON_MAPS = maps_place(
-    GARDEN, "Synthetic Quiet Garden", GARDEN_LAT, GARDEN_LNG, open_claim([("09:00", "21:00")])
+    GARDEN,
+    "Synthetic Quiet Garden",
+    GARDEN_LAT,
+    GARDEN_LNG,
+    [all_day(open_claim([("09:00", "21:00")]))],
 )
 CAFE_ON_MAPS = maps_place(
-    CAFE, "Synthetic Corner Cafe", CAFE_LAT, CAFE_LNG, open_claim([("08:00", "20:00")])
+    CAFE, "Synthetic Corner Cafe", CAFE_LAT, CAFE_LNG, [all_day(open_claim([("08:00", "20:00")]))]
 )
 TRAIL_ON_MAPS = maps_place(
-    TRAIL, "Synthetic Ridge Trail", TRAIL_LAT, TRAIL_LNG, open_claim([("06:00", "20:00")])
+    TRAIL,
+    "Synthetic Ridge Trail",
+    TRAIL_LAT,
+    TRAIL_LNG,
+    [all_day(open_claim([("06:00", "20:00")]))],
 )
 
 PLACES: dict[str, MapsPlace | None] = {
@@ -1924,20 +1935,18 @@ def test_official_closure_wins_over_google_maps_hours() -> None:
         reply(no_fit("n1")),
     ]
 
-    h, _ = run_simple(replies)
+    h, outcome = run_simple(replies)
 
-    found = result_for(h.model, "r-find")
-    assert isinstance(found, PlaceObservation)
-    assert [item.source.kind for item in found.evidence if isinstance(item, SourcedFinding)] == [
-        SourceKind.GOOGLE_MAPS
-    ]
+    maps_item = evidence_by_id(outcome, "maps-1")
+    assert isinstance(maps_item, SourcedFinding)
+    assert maps_item.source.kind == SourceKind.GOOGLE_MAPS
     assert (ConstraintId.OPENING_ACCESS, "closed") in reasons(rejection_for(h.model, "k"))
 
 
 def test_official_opening_wins_over_a_google_maps_closure() -> None:
     clock = ManualClock(CLOCK_START)
     closed_on_maps = maps_place(
-        GARDEN, "Synthetic Quiet Garden", GARDEN_LAT, GARDEN_LNG, closed_claim()
+        GARDEN, "Synthetic Quiet Garden", GARDEN_LAT, GARDEN_LNG, [all_day(closed_claim())]
     )
     replies = [
         *garden_basics("r"),
@@ -1978,19 +1987,183 @@ def test_google_maps_hours_are_the_fallback_without_an_official_source() -> None
         reply(submit("s2", "Open per Google Maps.", "cand-walk", ["cand-walk"])),
     ]
 
-    h, outcome = run_simple(replies)
+    _, outcome = run_simple(replies)
 
-    found = result_for(h.model, "f")
-    assert isinstance(found, PlaceObservation)
-    assert len(found.evidence) == 1
-    maps_item = found.evidence[0]
+    maps_item = evidence_by_id(outcome, "maps-1")
     assert isinstance(maps_item, SourcedFinding)
-    assert maps_item.evidence_id == "maps-1"
     assert maps_item.source.kind == SourceKind.GOOGLE_MAPS
     assert maps_item.source.url == GARDEN_ON_MAPS.maps_url
     assert maps_item.retrieved_at == GARDEN_ON_MAPS.retrieved_at
     assert maps_item.scope.place_id == GARDEN
     assert len(options_of(outcome.result).options) == 1
+
+
+# --- Phase 4 (T1): Maps opening hours stay backend-side; routes may be absent -----------
+# Decision 2026-12-02 (U1): Python keeps Places API hours for the R9 fallback and the model
+# gets only check_candidate pass/fail. Ledger O5: one Maps opening per local day. O6: no
+# route is a distinct ROUTE_NOT_FOUND tool error, not a provider failure.
+
+
+def next_day(clock: str) -> str:
+    return f"2026-11-21T{clock}:00+09:00"
+
+
+CLOSED_TODAY_OPEN_TOMORROW: list[Doc] = [
+    {"claim": closed_claim(), "applies_from": at("00:00"), "applies_until": next_day("00:00")},
+    {
+        "claim": {
+            "kind": "opening_access",
+            "status": "open",
+            "open_intervals": [{"opens_at": next_day("09:00"), "closes_at": next_day("21:00")}],
+        },
+        "applies_from": next_day("00:00"),
+        "applies_until": "2026-11-22T00:00:00+09:00",
+    },
+]
+
+
+def model_input_text(model: ScriptedModel) -> str:
+    """Everything the model was sent, serialized."""
+    return " ".join(m.model_dump_json() for messages, _ in model.received for m in messages)
+
+
+def maps_hours_only_check(prefix: str) -> list[ModelReply]:
+    """Find the garden, record only a visit duration (no official hours), route, check."""
+    return [
+        reply(find(f"{prefix}-find", Q_GARDEN), search(f"{prefix}-search", Q_GARDEN)),
+        reply(
+            record(
+                f"{prefix}-duration",
+                sourced_record(
+                    "ev-garden-duration",
+                    "web-2",
+                    "other_web",
+                    "visit_duration",
+                    duration_claim(60),
+                    GARDEN,
+                ),
+            )
+        ),
+        walking_routes(prefix),
+        reply(check(f"{prefix}-check", walking_garden_candidate("cand-walk", []))),
+        reply(no_fit(f"{prefix}-none")),
+    ]
+
+
+def run_with_garden_openings(openings: list[Doc]) -> tuple[Harness, TurnOutcome]:
+    clock = ManualClock(CLOCK_START)
+    place = maps_place(GARDEN, "Synthetic Quiet Garden", GARDEN_LAT, GARDEN_LNG, openings)
+    h = harness_with(
+        clock,
+        ScriptedModel(maps_hours_only_check("m"), clock, 0),
+        ScriptedWebResearch(PAGES, clock, 0),
+        ScriptedMaps({Q_GARDEN: place}, ROUTES),
+    )
+    return h, run(h, continuation([], simple_request()), USER_TEXT)
+
+
+def test_place_observation_carries_no_maps_opening_evidence() -> None:
+    h, outcome = run_garden(garden_plan("r"))
+
+    found = result_for(h.model, "r-find")
+    assert found == PlaceObservation(
+        kind="place_found",
+        place=Location(
+            label="Synthetic Quiet Garden",
+            latitude=GARDEN_LAT,
+            longitude=GARDEN_LNG,
+            place_id=GARDEN,
+        ),
+    )
+    sent = model_input_text(h.model)
+    assert "google_maps" not in sent
+    assert "maps-1" not in sent
+    maps_item = evidence_by_id(outcome, "maps-1")
+    assert isinstance(maps_item, SourcedFinding)
+    assert maps_item.source.kind == SourceKind.GOOGLE_MAPS
+
+
+def test_a_place_closed_on_maps_today_fails_the_check_with_only_pass_fail_feedback() -> None:
+    h, outcome = run_with_garden_openings(CLOSED_TODAY_OPEN_TOMORROW)
+
+    assert reasons(rejection_for(h.model, "m-check")) == {(ConstraintId.OPENING_ACCESS, "closed")}
+    assert isinstance(outcome.result, NoFeasibleResult)
+    sent = model_input_text(h.model)
+    assert "google_maps" not in sent
+    assert next_day("09:00") not in sent
+
+
+def test_each_maps_opening_day_is_backend_evidence_for_the_place() -> None:
+    _, outcome = run_with_garden_openings(CLOSED_TODAY_OPEN_TOMORROW)
+
+    days = [evidence_by_id(outcome, "maps-1"), evidence_by_id(outcome, "maps-2")]
+    assert [(item.scope.place_id, item.scope.applies_from) for item in days] == [
+        (GARDEN, datetime(2026, 11, 20, 0, 0, tzinfo=TOKYO)),
+        (GARDEN, datetime(2026, 11, 21, 0, 0, tzinfo=TOKYO)),
+    ]
+    assert all(
+        isinstance(item, SourcedFinding) and item.source.kind == SourceKind.GOOGLE_MAPS
+        for item in days
+    )
+
+
+def test_a_place_without_maps_hours_is_unverified_not_closed() -> None:
+    h, _ = run_with_garden_openings([])
+
+    assert reasons(rejection_for(h.model, "m-check")) == {
+        (ConstraintId.OPENING_ACCESS, "unverified")
+    }
+
+
+def test_no_route_is_a_route_not_found_tool_error_and_the_turn_continues() -> None:
+    clock = ManualClock(CLOCK_START)
+    routes: dict[RouteKey, MapsRoute | None] = {
+        **ROUTES,
+        route_key(START, GARDEN_POINT, WALKING): None,
+    }
+    replies = [
+        reply(find("f", Q_GARDEN)),
+        reply(route("r", START_POINT, place_point(GARDEN), "walking")),
+        reply(no_fit("n")),
+    ]
+    h = harness_with(
+        clock,
+        ScriptedModel(replies, clock, 0),
+        ScriptedWebResearch(PAGES, clock, 0),
+        ScriptedMaps(PLACES, routes),
+    )
+
+    outcome = run(h, continuation([], simple_request()), USER_TEXT)
+
+    assert error_for(h.model, "r").code == ToolErrorCode.ROUTE_NOT_FOUND
+    assert isinstance(outcome.result, NoFeasibleResult)
+    assert [r.status for r in outcome.tool_calls if r.call_id == "r"] == [ToolCallStatus.ERROR]
+
+
+def test_a_leg_copied_from_a_missing_route_is_not_accepted() -> None:
+    """With no route recorded, a candidate cannot claim a walking leg for that pair."""
+    clock = ManualClock(CLOCK_START)
+    routes: dict[RouteKey, MapsRoute | None] = {
+        **ROUTES,
+        route_key(START, GARDEN_POINT, WALKING): None,
+    }
+    replies = [
+        *garden_basics("g"),
+        walking_routes("w"),
+        reply(check("k", walking_garden_candidate("cand-walk", []))),
+        reply(no_fit("n")),
+    ]
+    h = harness_with(
+        clock,
+        ScriptedModel(replies, clock, 0),
+        ScriptedWebResearch(PAGES, clock, 0),
+        ScriptedMaps(PLACES, routes),
+    )
+
+    run(h, continuation([], simple_request()), USER_TEXT)
+
+    assert error_for(h.model, "w-route-in").code == ToolErrorCode.ROUTE_NOT_FOUND
+    assert not isinstance(result_for(h.model, "k"), CandidatePassed)
 
 
 def test_taxi_fare_is_calculated_from_distance_and_a_current_rate() -> None:

@@ -186,7 +186,7 @@ class MapsPlace(_Model):
     longitude: Longitude
     maps_url: HttpUrl
     retrieved_at: ContractDatetime
-    opening: MapsOpening | None
+    openings: tuple[MapsOpening, ...]
 
 
 class TransitSegment(_Model):
@@ -227,7 +227,9 @@ class MapsProvider(Protocol):
 
     def find_place(self, query: str) -> MapsPlace | None: ...
 
-    def route(self, origin: Location, destination: Location, mode: TransportMode) -> MapsRoute: ...
+    def route(
+        self, origin: Location, destination: Location, mode: TransportMode
+    ) -> MapsRoute | None: ...
 
 
 class WeatherProvider(Protocol):
@@ -440,11 +442,10 @@ class WebSearchObservation(_Model):
 
 
 class PlaceObservation(_Model):
-    """A Maps place and any Python-built Maps opening evidence for it."""
+    """A Maps place; its Maps opening hours stay with Python (U1)."""
 
     kind: Literal["place_found"]
     place: Location
-    evidence: tuple[Evidence, ...]
 
 
 class RouteObservation(_Model):
@@ -516,6 +517,7 @@ class ToolErrorCode(StrEnum):
     DUPLICATE_EVIDENCE_ID = "duplicate_evidence_id"
     UNKNOWN_PLACE = "unknown_place"
     PLACE_NOT_FOUND = "place_not_found"
+    ROUTE_NOT_FOUND = "route_not_found"
     REQUEST_INCOMPLETE = "request_incomplete"
     BUDGET_CURRENCY_UNRESOLVED = "budget_currency_unresolved"
     UNKNOWN_CANDIDATE = "unknown_candidate"
@@ -718,7 +720,8 @@ _TOOLS: Final[tuple[_ToolDefinition, ...]] = (
         "record_evidence",
         "Record a finding read from a web result (cite its result_id; Python copies the URL "
         "and retrieval time) or a labeled estimate whose based_on cites recorded evidence. "
-        "Google Maps and weather evidence are recorded by Python.",
+        "Python records weather evidence and keeps Google Maps opening hours itself; "
+        "check_candidate reports whether a stop is open.",
         RecordEvidenceArgs,
     ),
     _ToolDefinition(
@@ -1103,15 +1106,15 @@ def _find_place(run: _Run, args: FindPlaceArgs, context: _TurnContext) -> _Handl
         longitude=place.longitude,
         place_id=place.place_id,
     )
-    items: tuple[Evidence, ...] = (
-        ()
-        if place.opening is None
-        else (_maps_opening(place, place.opening, _python_ids("maps", 1, run.evidence)[0]),)
+    ids = _python_ids("maps", len(place.openings), run.evidence)
+    items: tuple[Evidence, ...] = tuple(
+        _maps_opening(place, opening, evidence_id)
+        for opening, evidence_id in zip(place.openings, ids, strict=True)
     )
     updated = replace(
         _with_evidence(run, items, context), places={**run.places, place.place_id: location}
     )
-    return _Handled(PlaceObservation(kind="place_found", place=location, evidence=items), updated)
+    return _Handled(PlaceObservation(kind="place_found", place=location), updated)
 
 
 def _get_route(run: _Run, args: GetRouteArgs, context: _TurnContext) -> _Handled:
@@ -1122,6 +1125,18 @@ def _get_route(run: _Run, args: GetRouteArgs, context: _TurnContext) -> _Handled
     if isinstance(destination, ToolError):
         return _Handled(destination, run)
     route = context.dependencies.maps.route(origin, destination, args.mode)
+    if route is None:
+        return _Handled(
+            _tool_error(
+                "get_route",
+                ToolErrorCode.ROUTE_NOT_FOUND,
+                f"Google Maps found no {args.mode} route between these points. Try another "
+                "mode or stop.",
+                (),
+                (),
+            ),
+            run,
+        )
     leg = TravelLeg(
         mode=args.mode,
         duration_minutes=route.duration_minutes,

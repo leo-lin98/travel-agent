@@ -48,11 +48,11 @@ This repository is currently a minimal scaffold for `travel-agent`:
 - `docs/architecture.md`: minimal agent loop, Python authority, tool/data boundaries, and integration gates.
 - `docs/hosting.md`: selected Render and Langfuse Cloud setup, accepted cold-start tradeoff, and deferred database research.
 
-The files and directories for `backend/`, `web/`, `deploy/`, and `artifacts/` are scaffolded as documented in `docs/plan.md`, with `.gitkeep` markers preserving empty folders. Phases 0–2 are implemented in `backend/`: contracts, feasibility, selection, the agent loop (`agent.py`), the replay script, and offline tests. The remaining backend modules (`api.py`, `security.py`, `telemetry.py`, `providers/`, `scripts/evaluate.py`), `backend/tests/online/`, `web/`, and `deploy/` are still empty placeholders. Each later phase needs explicit user authorization. Document new directories in `README.md`. Consult `docs/requirements.md`, `docs/plan.md`, and `docs/architecture.md` before architecture changes.
+The files and directories for `backend/`, `web/`, `deploy/`, and `artifacts/` are scaffolded as documented in `docs/plan.md`, with `.gitkeep` markers preserving empty folders. Phases 0–4 are implemented: contracts, feasibility, selection, the agent loop (`agent.py`), the replay script, the FastAPI app (`api.py`) and React chat (`web/`), and the provider connectors (`providers/`) with offline tests and user-run live checks (`backend/tests/online/`). `security.py`, `telemetry.py`, `scripts/evaluate.py`, and `deploy/` are still empty placeholders. Each later phase needs explicit user authorization. Document new directories in `README.md`. Consult `docs/requirements.md`, `docs/plan.md`, and `docs/architecture.md` before architecture changes.
 
 ## Build, Test, and Development Commands
 
-Backend commands are configured with uv and run from the repository root; `README.md` lists setup, offline test, replay, lint, format, and type-check commands. No frontend commands are configured; do not assume `npm test` or another web tool is available.
+Backend commands are configured with uv and run from the repository root; `README.md` lists setup, offline test, replay, lint, format, and type-check commands. Frontend commands use pnpm from `web/`; `README.md` lists them.
 
 Useful checks from the repository root:
 
