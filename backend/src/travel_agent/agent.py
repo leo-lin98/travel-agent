@@ -1392,31 +1392,33 @@ def _on_operator_site(url: HttpUrl, operator_hosts: frozenset[str]) -> bool:
 def _transit_fare_source_failures(
     run: _Run, leg_index: int, leg: TravelLeg, operator_hosts: frozenset[str]
 ) -> tuple[ConstraintFailure, ...]:
-    """Every fare a transit leg cites comes from its operator's website (decision 2026-12-05)."""
-    if not operator_hosts:
-        return (
-            _constraint_failure(
-                ConstraintId.MISSING_EVIDENCE,
-                "The route names no operator website, so no transit fare can be verified as "
-                "official. Try another mode or route.",
-                {"reason": "no_operator_website", "leg_index": str(leg_index)},
-            ),
-        )
+    """Every sourced fare a transit leg cites comes from its operator's website (decision
+    2026-12-05); a labelled estimate is not checked here (R13 best guess, decision 2026-12-05)."""
     cited = (item for item in run.evidence if item.evidence_id in leg.evidence_ids)
     unofficial = tuple(
         item
         for item in cited
-        if isinstance(item.claim, CostAmountClaim)
-        and not (
-            isinstance(item, SourcedFinding) and _on_operator_site(item.source.url, operator_hosts)
-        )
+        if isinstance(item, SourcedFinding)
+        and isinstance(item.claim, CostAmountClaim)
+        and not _on_operator_site(item.source.url, operator_hosts)
     )
     if not unofficial:
         return ()
+    if not operator_hosts:
+        return (
+            _constraint_failure(
+                ConstraintId.MISSING_EVIDENCE,
+                "The route names no operator website, so no sourced transit fare can be verified "
+                "as official. Record the fare as a labelled estimate, or try another mode or "
+                "route.",
+                {"reason": "no_operator_website", "leg_index": str(leg_index)},
+            ),
+        )
     return (
         _constraint_failure(
             ConstraintId.MISSING_EVIDENCE,
-            "A transit fare must come from the operator's own website.",
+            "A sourced transit fare must come from the operator's own website. If none is found "
+            "there, record the fare as a labelled estimate.",
             {
                 "reason": "unofficial_transit_fare",
                 "leg_index": str(leg_index),

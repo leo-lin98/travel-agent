@@ -2334,6 +2334,25 @@ def test_a_transit_fare_on_the_operators_domain_passes(operator_url: str, fare_u
     assert isinstance(result_for(h.model, "r-check"), CandidatePassed)
 
 
+@pytest.mark.parametrize(
+    "operator_url", [METRO_SITE, None], ids=["route-names-a-site", "route-names-no-site"]
+)
+def test_an_ai_best_guess_transit_fare_passes(operator_url: str | None) -> None:
+    """R13: with no official fare found, a labelled best guess keeps the plan eligible."""
+    guess = estimate_record("ev-fare", "cost", cost_claim("180", "JPY"), "ai_best_guess", None, [])
+    replies = [
+        *garden_research("r")[:-1],
+        reply(record("r-fare", guess)),
+        reply(check("r-check", garden_candidate("cand-garden", 60))),
+        reply(submit("r-submit", "Here is a garden visit.", "cand-garden", ["cand-garden"])),
+    ]
+    h = harness_for_fare(operator_url, str(METRO_FARE.url), replies)
+
+    run(h, continuation([], garden_request()), USER_TEXT)
+
+    assert isinstance(result_for(h.model, "r-check"), CandidatePassed)
+
+
 def test_missing_price_reaches_the_options_as_an_ai_best_guess() -> None:
     guessed = cost_doc("Garden admission", "800", "JPY", ["ev-admission-guess"])
     replies = [
