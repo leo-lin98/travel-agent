@@ -52,12 +52,12 @@ Offline tests run with `--disable-socket --allow-unix-socket`, so any TCP or UDP
 
 ### Provider connectors and live checks
 
-The connectors in `backend/src/travel_agent/providers/` (Google Maps, Tavily, Open-Meteo, ElevenLabs, OpenAI) take an injected `httpx.Client` (OpenAI: `httpx2.Client`, which the OpenAI SDK requires), their API key, and explicit timeout and retry settings; they read no environment variables. Only the live checks read keys, from `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, `TAVILY_API_KEY`, and `ELEVENLABS_API_KEY` (Open-Meteo needs none). A missing key fails its check.
+The connectors in `backend/src/travel_agent/providers/` (Google Maps, Transitous for public transit in Japan, Tavily, Open-Meteo, ElevenLabs, OpenAI) take an injected `httpx.Client` (OpenAI: `httpx2.Client`, which the OpenAI SDK requires), their API key, and explicit timeout and retry settings; they read no environment variables. Only the live checks read keys, from `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, `TAVILY_API_KEY`, and `ELEVENLABS_API_KEY` (Open-Meteo needs none), plus `TRANSITOUS_USER_AGENT`: not a secret, but the app name and a contact, which the [Transitous usage policy](https://transitous.org/api/) requires. A missing key fails its check. Secrets are managed in Doppler; `doppler run --` injects them as environment variables, so the code reads only the environment.
 
 The live checks call the real providers and **incur API charges**. Only the user runs them; agents and the default offline suite never do. Run them in their own invocation, separate from the offline suite:
 
 ```bash
-uv run --project backend pytest backend/tests/online/test_providers.py -q --junitxml=artifacts/phase-4-live.xml   # user-run, billable
+doppler run -- uv run --project backend pytest backend/tests/online/test_providers.py -q --junitxml=artifacts/phase-4-live.xml   # user-run, billable
 ```
 
 ## Frontend setup and checks

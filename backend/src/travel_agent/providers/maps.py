@@ -114,9 +114,14 @@ class _StopDetails(Payload):
     arrivalTime: AwareDatetime
 
 
+class _Agency(Payload):
+    uri: HttpUrl | None = None
+
+
 class _TransitLine(Payload):
     name: str | None = None
     nameShort: str | None = None
+    agencies: tuple[_Agency, ...] = ()
 
 
 class _TransitDetails(Payload):
@@ -177,9 +182,9 @@ class GoogleMaps:
             raise payload_error(_PROVIDER, error) from None
 
     def route(
-        self, origin: Location, destination: Location, mode: TransportMode
+        self, origin: Location, destination: Location, mode: TransportMode, zone: str
     ) -> MapsRoute | None:
-        """Return the top route for ``mode``, or ``None`` when no route exists."""
+        """Return the top route for ``mode``, or ``None`` when none exists; ignores ``zone``."""
         if mode == TransportMode.PUBLIC_TRANSIT:
             return self._transit_route(origin, destination)
         # Agent tools waypoints take "latLng" directly (QA1, compute_routes MCP reference).
@@ -333,6 +338,7 @@ def _transit_route(route: _TransitRoute) -> MapsRoute:
             segments.append(
                 TransitSegment(
                     line=_line_name(details.transitLine),
+                    operator_url=_operator_url(details.transitLine),
                     board_station=stops.departureStop.name,
                     alight_station=stops.arrivalStop.name,
                 )
@@ -351,6 +357,10 @@ def _transit_details(step: _Step) -> _TransitDetails:
     if step.transitDetails is None:
         raise ProviderError(f"{_PROVIDER} transit step has no transitDetails")
     return step.transitDetails
+
+
+def _operator_url(line: _TransitLine) -> HttpUrl | None:
+    return next((agency.uri for agency in line.agencies if agency.uri is not None), None)
 
 
 def _line_name(line: _TransitLine) -> str:

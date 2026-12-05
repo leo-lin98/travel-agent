@@ -136,7 +136,8 @@
           {
             "line": "Synthetic Metro Line",
             "board_station": "Garden-mae",
-            "alight_station": "Ginza"
+            "alight_station": "Ginza",
+            "operator_url": "https://metro.example.jp/"
           }
         ]
       }

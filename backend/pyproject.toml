@@ -32,6 +32,8 @@ packages = ["src/travel_agent"]
 [tool.pytest.ini_options]
 testpaths = ["tests/offline"]
 addopts = "--disable-socket --allow-unix-socket -p no:langsmith_plugin"
+# xunit2 rejects record_property, which the live checks use for latency and call counts.
+junit_family = "xunit1"
 filterwarnings = [
     "error",
     # langsmith (via langgraph -> langchain-core) calls a Python 3.14-deprecated asyncio API.
