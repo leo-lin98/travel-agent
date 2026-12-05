@@ -5,9 +5,11 @@ Run only by the user (decision 2026-12-02, item 5), never by agents or the defau
         --junitxml=artifacts/phase-4-live.xml
 
 Keys come only from the environment (OPENAI_API_KEY, GOOGLE_MAPS_API_KEY, TAVILY_API_KEY,
-ELEVENLABS_API_KEY); a missing key fails its check rather than skipping it, and values are
+ELEVENLABS_API_KEY, and TRANSITOUS_USER_AGENT, the app name and contact Transitous's usage
+policy asks for); a missing key fails its check rather than skipping it, and values are
 never printed. Sockets are re-enabled for this module only. Tokyo and New York cover
-places, all three route modes and weather; speech uses a committed synthetic clip; Tavily
+places, all three route modes (Tokyo transit through Transitous, decision 2026-12-05) and
+weather; speech uses a committed synthetic clip; Tavily
 covers current taxi pricing and an official transit fare. Each provider call records its
 latency with ``record_property`` so the JUnit report shows it.
 """
@@ -54,10 +56,11 @@ from travel_agent.providers.open_meteo import OpenMeteoWeather
 from travel_agent.providers.openai_model import OpenAIResponsesModel
 from travel_agent.providers.retry import RetryPolicy
 from travel_agent.providers.tavily import TavilySearch
+from travel_agent.providers.transitous import JapanTransitMaps, TransitousTransit
 
 pytestmark = pytest.mark.enable_socket
 
-OPENAI_MODEL = "GPT-6-Luna"  # decision 2026-12-02 item 4; confirm the exact API model id
+OPENAI_MODEL = "gpt-6-luna"  # decision 2026-12-02 item 4 (GPT-6-Luna)
 SCRIBE_MODEL = "scribe_v3"  # Scribe V3; confirm the exact ElevenLabs model_id
 POLICY = RetryPolicy(timeout_seconds=30.0, max_attempts=2, backoff_seconds=1.0)
 # A fare or price: a currency symbol or code, or digits next to a fare word.
@@ -133,6 +136,12 @@ def mentions_a_price(pages: tuple[WebPage, ...]) -> bool:
     return any(PRICE.search(page.content) for page in pages)
 
 
+def shows_a_price_in(pages: tuple[WebPage, ...], currency_marker: str) -> bool:
+    """A number right before or after the place's own currency marker, e.g. 180円 or $3."""
+    marker = re.escape(currency_marker)
+    return any(re.search(rf"\d\s?{marker}|{marker}\s?\d", page.content) for page in pages)
+
+
 def location(label: str, latitude: float, longitude: float) -> Location:
     return Location(label=label, latitude=latitude, longitude=longitude, place_id=None)
 
@@ -145,6 +154,7 @@ class City:
     longitude_range: tuple[float, float]
     route_from: Location
     route_to: Location
+    zone: str
 
 
 CITIES = [
@@ -156,6 +166,7 @@ CITIES = [
             (139.5, 140.0),
             location("Shibuya Station", 35.658, 139.7016),
             location("Tokyo Station", 35.6812, 139.7671),
+            "Asia/Tokyo",
         ),
         id="tokyo",
     ),
@@ -167,6 +178,7 @@ CITIES = [
             (-74.3, -73.7),
             location("Grand Central Terminal", 40.7527, -73.9772),
             location("Barclays Center", 40.6826, -73.9754),
+            "America/New_York",
         ),
         id="new-york",
     ),
@@ -181,7 +193,7 @@ def google_maps(client: httpx.Client) -> GoogleMaps:
 
 def tavily(client: httpx.Client) -> TavilySearch:
     return TavilySearch(
-        client=client, api_key=key("TAVILY_API_KEY"), retry=POLICY, clock=UtcClock(), max_results=5
+        client=client, api_key=key("TAVILY_API_KEY"), retry=POLICY, clock=UtcClock(), max_results=10
     )
 
 
@@ -206,12 +218,15 @@ def test_place_lookup_returns_a_named_place_with_seven_days_of_hours(
 def test_routes_are_found_for_every_mode(
     city: City, mode: TransportMode, client: httpx.Client, record_property: Recorder
 ) -> None:
-    maps = google_maps(client)
+    transit = TransitousTransit(
+        client=client, user_agent=key("TRANSITOUS_USER_AGENT"), retry=POLICY
+    )
+    maps = JapanTransitMaps(maps=google_maps(client), transit=transit)
 
     found = timed(
         record_property,
         f"maps.route.{mode.value}",
-        lambda: maps.route(city.route_from, city.route_to, mode),
+        lambda: maps.route(city.route_from, city.route_to, mode, city.zone),
     )
 
     assert found is not None
@@ -220,6 +235,8 @@ def test_routes_are_found_for_every_mode(
     if mode == TransportMode.PUBLIC_TRANSIT:
         assert found.transit
         assert all(s.line and s.board_station and s.alight_station for s in found.transit)
+        # Official transit fares are matched against it (decision 2026-12-05).
+        assert all(s.operator_url for s in found.transit), found.transit
         assert len(found.transfers) == len(found.transit) - 1
 
 
@@ -273,15 +290,21 @@ def test_current_taxi_pricing_is_found(
 
 
 @pytest.mark.parametrize(
-    ("query", "official_domain"),
+    ("query", "official_domain", "currency_marker"),
     [
-        ("Tokyo Metro fare table official", "tokyometro.jp"),
-        ("MTA subway fare official", "mta.info"),
+        # In the place's language, as the web_search tool asks (decision 2026-12-05).
+        # Each case names how its place writes prices, rather than one pattern for all.
+        ("東京メトロ 運賃表", "tokyometro.jp", "円"),
+        ("MTA subway fare official", "mta.info", "$"),
     ],
     ids=["tokyo-metro", "mta"],
 )
 def test_an_official_transit_fare_page_is_found(
-    query: str, official_domain: str, client: httpx.Client, record_property: Recorder
+    query: str,
+    official_domain: str,
+    currency_marker: str,
+    client: httpx.Client,
+    record_property: Recorder,
 ) -> None:
     search = tavily(client)
 
@@ -295,7 +318,7 @@ def test_an_official_transit_fare_page_is_found(
         or host.endswith(f".{official_domain}")
     ]
     assert official, [str(page.url) for page in pages]
-    assert mentions_a_price(tuple(official)), [str(page.url) for page in official]
+    assert shows_a_price_in(tuple(official), currency_marker), [str(p.url) for p in official]
 
 
 class FirstReplyCapture:
@@ -331,7 +354,7 @@ class NotCalled:
         raise AssertionError("find_place must not run in the OpenAI check")
 
     def route(
-        self, origin: Location, destination: Location, mode: TransportMode
+        self, origin: Location, destination: Location, mode: TransportMode, zone: str
     ) -> MapsRoute | None:
         raise AssertionError("route must not run in the OpenAI check")
 

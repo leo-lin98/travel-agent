@@ -483,7 +483,9 @@ class DemoMaps:
             raise UnscriptedDemoCallError(f"unscripted place query {query!r}")
         return _PLACES[query]
 
-    def route(self, origin: Location, destination: Location, mode: TransportMode) -> MapsRoute:
+    def route(
+        self, origin: Location, destination: Location, mode: TransportMode, zone: str
+    ) -> MapsRoute:
         key = _route_key(origin, destination, mode)
         if key not in _ROUTES:
             raise UnscriptedDemoCallError(f"unscripted route {key!r}")

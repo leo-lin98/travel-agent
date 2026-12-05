@@ -28,6 +28,7 @@ from travel_agent.providers.maps import GoogleMaps
 from travel_agent.providers.open_meteo import OpenMeteoWeather
 from travel_agent.providers.retry import RetryPolicy
 from travel_agent.providers.tavily import TavilySearch
+from travel_agent.providers.transitous import JapanTransitMaps, TransitousTransit
 
 type Doc = dict[str, object]
 type Handler = Callable[[httpx.Request], httpx.Response]
@@ -48,6 +49,8 @@ DETAILS = f"GET https://places.googleapis.com/v1/places/{PLACE_ID}"
 TAVILY = "POST https://api.tavily.com/search"
 METEO = "GET https://api.open-meteo.com/v1/forecast"
 ELEVENLABS = "POST https://api.elevenlabs.io/v1/speech-to-text"
+TRANSITOUS = "GET https://api.transitous.org/api/v6/plan"
+USER_AGENT = "synthetic-app/0.1 (https://example.org/contact)"
 
 AUDIO = b"RIFF-synthetic-audio-bytes"
 
@@ -142,6 +145,10 @@ def tavily(client: httpx.Client, policy: RetryPolicy) -> TavilySearch:
     )
 
 
+def transitous(client: httpx.Client, policy: RetryPolicy) -> TransitousTransit:
+    return TransitousTransit(client=client, user_agent=USER_AGENT, retry=policy)
+
+
 def meteo(client: httpx.Client, policy: RetryPolicy) -> OpenMeteoWeather:
     return OpenMeteoWeather(client=client, retry=policy, clock=ManualClock(NOW))
 
@@ -234,7 +241,13 @@ TRANSIT_ROUTE: Doc = {
                     "steps": [
                         walk_step(180),
                         transit_step(
-                            {"name": "Synthetic Line A", "nameShort": "A"},
+                            {
+                                "name": "Synthetic Line A",
+                                "nameShort": "A",
+                                "agencies": [
+                                    {"name": "Synthetic Op", "uri": "https://op.example.jp/"}
+                                ],
+                            },
                             "Alpha",
                             "Bravo",
                             "06:05",
@@ -248,6 +261,82 @@ TRANSIT_ROUTE: Doc = {
                 }
             ],
         }
+    ]
+}
+
+
+def motis_place(name: str, lat: float, lon: float) -> Doc:
+    return {"name": name, "lat": lat, "lon": lon}
+
+
+def motis_walk(start: str, end: str, meters: float) -> Doc:
+    seconds = (datetime.fromisoformat(utc(end)) - datetime.fromisoformat(utc(start))).seconds
+    return {
+        "mode": "WALK",
+        "startTime": utc(start),
+        "endTime": utc(end),
+        "duration": seconds,
+        "distance": meters,
+        "from": motis_place("Synthetic walk start", 35.0, 135.0),
+        "to": motis_place("Synthetic walk end", 35.0, 135.0),
+    }
+
+
+def motis_ride(names: Doc, board: Doc, alight: Doc, start: str, end: str) -> Doc:
+    seconds = (datetime.fromisoformat(utc(end)) - datetime.fromisoformat(utc(start))).seconds
+    return {
+        "mode": "REGIONAL_RAIL",
+        "startTime": utc(start),
+        "endTime": utc(end),
+        "duration": seconds,
+        "distance": None,
+        "from": board,
+        "to": alight,
+        **names,
+    }
+
+
+ALPHA = motis_place("Alpha", 35.0, 135.0)
+BRAVO = motis_place("Bravo", 35.0, 135.01)
+CHARLIE = motis_place("Charlie", 35.01, 135.01)
+# Shaped like the 2026-12-05 manual Transitous responses (artifacts/transitous-check/).
+TRANSITOUS_PLAN: Doc = {
+    "itineraries": [
+        {
+            "duration": 2460,
+            "startTime": utc("06:00"),
+            "endTime": utc("06:41"),
+            "transfers": 1,
+            "fareTransfers": [{"effectiveFareLegProducts": [[]]}],
+            "legs": [
+                motis_walk("06:00", "06:03", 200),
+                motis_ride(
+                    {
+                        "routeShortName": "A",
+                        "routeLongName": "Synthetic Line A",
+                        "agencyName": "Op",
+                        "agencyUrl": "https://op.example.jp/",
+                    },
+                    ALPHA,
+                    BRAVO,
+                    "06:05",
+                    "06:20",
+                ),
+                motis_walk("06:20", "06:24", 0),
+                motis_ride(
+                    {
+                        "routeShortName": "7220811",
+                        "routeLongName": "",
+                        "agencyName": "Synthetic Op",
+                    },
+                    BRAVO,
+                    CHARLIE,
+                    "06:30",
+                    "06:41",
+                ),
+            ],
+        },
+        {"duration": 60, "startTime": utc("07:00"), "endTime": utc("07:01"), "legs": []},
     ]
 }
 
@@ -349,7 +438,9 @@ CASES = [
             {},
             json_reply(200, WALK_ROUTE),
             {"routes": [{"distanceMeters": "far", "duration": "soon"}]},
-            lambda c, p: maps(c, p, NOW).route(ORIGIN, DESTINATION, TransportMode.WALKING),
+            lambda c, p: maps(c, p, NOW).route(
+                ORIGIN, DESTINATION, TransportMode.WALKING, "Asia/Tokyo"
+            ),
             ProviderError,
             "google_maps",
             "x-goog-api-key",
@@ -363,13 +454,29 @@ CASES = [
             {},
             json_reply(200, TRANSIT_ROUTE),
             {"routes": [{"distanceMeters": "far", "duration": "soon"}]},
-            lambda c, p: maps(c, p, NOW).route(ORIGIN, DESTINATION, TransportMode.PUBLIC_TRANSIT),
+            lambda c, p: maps(c, p, NOW).route(
+                ORIGIN, DESTINATION, TransportMode.PUBLIC_TRANSIT, "Asia/Tokyo"
+            ),
             ProviderError,
             "google_maps",
             "x-goog-api-key",
             KEY,
         ),
         id="maps-transit-route",
+    ),
+    pytest.param(
+        Case(
+            TRANSITOUS,
+            {},
+            json_reply(200, TRANSITOUS_PLAN),
+            {"itineraries": [{"duration": "long", "legs": []}]},
+            lambda c, p: transitous(c, p).route(ORIGIN, DESTINATION),
+            ProviderError,
+            "transitous",
+            None,
+            None,
+        ),
+        id="transitous-route",
     ),
     pytest.param(
         Case(
@@ -751,7 +858,7 @@ def flat_lat_lng(document: Doc, end: str) -> tuple[float, float]:
 
 def route_once(endpoint: str, payload: Doc, mode: TransportMode) -> tuple[MapsRoute | None, Mock]:
     transport = mock({endpoint: json_reply(200, payload)})
-    found = maps(transport.client, POLICY, NOW).route(ORIGIN, DESTINATION, mode)
+    found = maps(transport.client, POLICY, NOW).route(ORIGIN, DESTINATION, mode, "Asia/Tokyo")
     return found, transport
 
 
@@ -779,6 +886,11 @@ def test_transit_route_builds_segments_and_transfer_walks_from_steps() -> None:
     assert [(s.line, s.board_station, s.alight_station) for s in found.transit] == [
         ("Synthetic Line A", "Alpha", "Bravo"),
         ("B", "Bravo East", "Charlie"),
+    ]
+    # The operator website, when the line names one (decision 2026-12-05).
+    assert [s.operator_url and str(s.operator_url) for s in found.transit] == [
+        "https://op.example.jp/",
+        None,
     ]
     # 06:20 arrival to 06:30 departure allows 10 minutes; 150 s + 90 s of walking needs 4.
     assert [(t.available_minutes, t.walk_minutes) for t in found.transfers] == [(10, 4)]
@@ -825,6 +937,87 @@ def test_a_transit_step_without_details_is_an_error() -> None:
 
     with pytest.raises(ProviderError):
         route_once(TRANSIT_ROUTES, broken, TransportMode.PUBLIC_TRANSIT)
+
+
+# --- Transitous: public transit in Japan (decision 2026-12-05) -----------------------
+
+
+def test_transitous_route_builds_segments_transfers_and_distance_from_the_first_itinerary() -> None:
+    transport = mock({TRANSITOUS: json_reply(200, TRANSITOUS_PLAN)})
+
+    found = transitous(transport.client, POLICY).route(ORIGIN, DESTINATION)
+
+    assert found is not None
+    assert found.duration_minutes == 41
+    # A long name is used as is; without one, the operator plus the short name.
+    assert [(s.line, s.board_station, s.alight_station) for s in found.transit] == [
+        ("Synthetic Line A", "Alpha", "Bravo"),
+        ("Synthetic Op 7220811", "Bravo", "Charlie"),
+    ]
+    # The feed's agencyUrl is the operator website (decision 2026-12-05).
+    assert [s.operator_url and str(s.operator_url) for s in found.transit] == [
+        "https://op.example.jp/",
+        None,
+    ]
+    # 06:20 arrival to 06:30 departure allows 10 minutes; the 4-minute walk needs 4.
+    assert [(t.available_minutes, t.walk_minutes) for t in found.transfers] == [(10, 4)]
+    # Walks carry their own distance; rides use the straight line between stops
+    # (0.01 degrees of longitude at 35 N is about 911 m; of latitude about 1112 m).
+    assert 200 + 911 + 1112 - 5 <= found.distance_meters <= 200 + 911 + 1112 + 5
+    (request,) = transport.requests
+    assert request.url.params["fromPlace"] == f"{ORIGIN.latitude},{ORIGIN.longitude}"
+    assert request.url.params["toPlace"] == f"{DESTINATION.latitude},{DESTINATION.longitude}"
+    assert request.headers["user-agent"] == USER_AGENT
+
+
+@pytest.mark.parametrize("payload", [{"itineraries": []}], ids=["no-itineraries"])
+def test_no_transitous_itinerary_is_none_not_an_error(payload: Doc) -> None:
+    transport = mock({TRANSITOUS: json_reply(200, payload)})
+
+    assert transitous(transport.client, POLICY).route(ORIGIN, DESTINATION) is None
+
+
+def test_a_transitous_ride_without_any_name_is_an_error() -> None:
+    unnamed = motis_ride({"routeLongName": ""}, ALPHA, BRAVO, "06:05", "06:20")
+    payload: Doc = {"itineraries": [{"duration": 900, "legs": [unnamed]}]}
+    transport = mock({TRANSITOUS: json_reply(200, payload)})
+
+    with pytest.raises(ProviderError):
+        transitous(transport.client, POLICY).route(ORIGIN, DESTINATION)
+
+
+def test_a_used_up_transitous_quota_is_a_provider_error() -> None:
+    transport = mock({TRANSITOUS: json_reply(403, {"error": "quota"})})
+
+    with pytest.raises(ProviderError):
+        transitous(transport.client, POLICY).route(ORIGIN, DESTINATION)
+
+
+@pytest.mark.parametrize(
+    ("mode", "zone", "expected"),
+    [
+        (TransportMode.PUBLIC_TRANSIT, "Asia/Tokyo", TRANSITOUS),
+        (TransportMode.PUBLIC_TRANSIT, "America/New_York", TRANSIT_ROUTES),
+        (TransportMode.WALKING, "Asia/Tokyo", AGENT_ROUTES),
+    ],
+    ids=["tokyo-transit", "new-york-transit", "tokyo-walking"],
+)
+def test_only_public_transit_in_japan_goes_to_transitous(
+    mode: TransportMode, zone: str, expected: str
+) -> None:
+    transport = mock(
+        {
+            TRANSITOUS: json_reply(200, TRANSITOUS_PLAN),
+            TRANSIT_ROUTES: json_reply(200, TRANSIT_ROUTE),
+            AGENT_ROUTES: json_reply(200, WALK_ROUTE),
+        }
+    )
+    routing = JapanTransitMaps(
+        maps=maps(transport.client, POLICY, NOW), transit=transitous(transport.client, POLICY)
+    )
+
+    assert routing.route(ORIGIN, DESTINATION, mode, zone) is not None
+    assert [endpoint_of(request) for request in transport.requests] == [expected]
 
 
 # --- Tavily (O8) ----------------------------------------------------------------------

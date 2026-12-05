@@ -410,6 +410,7 @@ GARDEN_NOTICE = page(
     "City notice - Synthetic Quiet Garden",
     "The garden is closed today for maintenance.",
 )
+METRO_SITE = "https://metro.example.jp/"  # the operator website the transit route names
 METRO_FARE = page(
     "https://metro.example.jp/fares",
     "Synthetic Metro - Fares",
@@ -510,15 +511,23 @@ SPRING_POINT = point(SPRING_LAT, SPRING_LNG)
 
 
 def maps_route(
-    minutes: int, meters: int, transfers: list[tuple[int, int]], transit: list[tuple[str, str, str]]
+    minutes: int,
+    meters: int,
+    transfers: list[tuple[int, int]],
+    transit: list[tuple[str, str, str, str | None]],
 ) -> MapsRoute:
     document = {
         "duration_minutes": minutes,
         "distance_meters": meters,
         "transfers": [{"available_minutes": a, "walk_minutes": w} for a, w in transfers],
         "transit": [
-            {"line": line, "board_station": board, "alight_station": alight}
-            for line, board, alight in transit
+            {
+                "line": line,
+                "board_station": board,
+                "alight_station": alight,
+                "operator_url": operator_url,
+            }
+            for line, board, alight, operator_url in transit
         ],
     }
     return MapsRoute.model_validate_json(json.dumps(document))
@@ -532,7 +541,7 @@ ROUTES: dict[RouteKey, MapsRoute] = {
     route_key(START, GARDEN_POINT, WALKING): maps_route(20, 1500, [], []),
     route_key(GARDEN_POINT, DINNER, WALKING): maps_route(70, 5200, [], []),
     route_key(GARDEN_POINT, DINNER, TRANSIT): maps_route(
-        30, 5000, [(5, 3)], [("Synthetic Metro Line", "Garden-mae", "Ginza")]
+        30, 5000, [(5, 3)], [("Synthetic Metro Line", "Garden-mae", "Ginza", METRO_SITE)]
     ),
     route_key(GARDEN_POINT, DINNER, TAXI): maps_route(15, 5000, [], []),
     route_key(START, CAFE_POINT, WALKING): maps_route(15, 1200, [], []),
@@ -2162,6 +2171,32 @@ def test_no_route_is_a_route_not_found_tool_error_and_the_turn_continues() -> No
     assert [r.status for r in outcome.tool_calls if r.call_id == "r"] == [ToolCallStatus.ERROR]
 
 
+@pytest.mark.parametrize(
+    ("commitment_zone", "expected"),
+    [("Asia/Tokyo", "Asia/Tokyo"), (None, "America/New_York")],
+    ids=["commitment-zone", "user-zone-when-unset"],
+)
+def test_get_route_routes_by_the_commitment_zone_else_the_user_zone(
+    commitment_zone: str | None, expected: str
+) -> None:
+    """Decision 2026-12-05: the commitment's zone carries the conversation's place."""
+    replies = [
+        reply(find("f", Q_GARDEN)),
+        reply(route("r", START_POINT, place_point(GARDEN), "walking")),
+        reply(no_fit("n")),
+    ]
+    h = harness(replies)
+    request = simple_request()
+    commitment = cast(Doc, request["commitment"])
+    request = {**request, "commitment": {**commitment, "timezone": commitment_zone}}
+
+    run_turn(
+        continuation([], request), USER_TEXT, "America/New_York", None, h.dependencies, GENEROUS
+    )
+
+    assert h.maps.route_zones == [expected]
+
+
 def test_a_leg_copied_from_a_missing_route_is_not_accepted() -> None:
     """With no route recorded, a candidate cannot claim a walking leg for that pair."""
     clock = ManualClock(CLOCK_START)
@@ -2236,6 +2271,67 @@ def test_transit_fare_comes_from_the_operators_official_site() -> None:
     checked = options_of(outcome.result).options[0].itinerary
     assert checked.candidate.legs[1].evidence_ids == ("ev-fare",)
     assert checked.total_cost.amount == Decimal("680")
+
+
+def harness_for_fare(
+    operator_url: str | None, fare_url: str, replies: Sequence[ModelReply]
+) -> Harness:
+    """The garden scenario, with the transit route's operator site and the fare page's URL."""
+    clock = ManualClock(CLOCK_START)
+    pages = {**PAGES, Q_FARE: (page(fare_url, METRO_FARE.title, METRO_FARE.content),)}
+    transit = maps_route(
+        30, 5000, [(5, 3)], [("Synthetic Metro Line", "Garden-mae", "Ginza", operator_url)]
+    )
+    routes: dict[RouteKey, MapsRoute | None] = {
+        **ROUTES,
+        route_key(GARDEN_POINT, DINNER, TRANSIT): transit,
+    }
+    return harness_with(
+        clock,
+        ScriptedModel(replies, clock, 0),
+        ScriptedWebResearch(pages, clock, 0),
+        ScriptedMaps(PLACES, routes),
+    )
+
+
+@pytest.mark.parametrize(
+    ("operator_url", "fare_url", "reason"),
+    [
+        (METRO_SITE, "https://fares.example.com/synthetic-metro", "unofficial_transit_fare"),
+        (None, "https://metro.example.jp/fares", "no_operator_website"),
+    ],
+    ids=["third-party-site", "route-names-no-operator-site"],
+)
+def test_a_transit_fare_not_from_the_operators_site_is_rejected(
+    operator_url: str | None, fare_url: str, reason: str
+) -> None:
+    """Decision 2026-12-05: official means the operator website the route data names."""
+    replies = [
+        *garden_research("r"),
+        reply(check("r-check", garden_candidate("cand-garden", 60))),
+        reply(no_fit("n")),
+    ]
+    h = harness_for_fare(operator_url, fare_url, replies)
+
+    run(h, continuation([], garden_request()), USER_TEXT)
+
+    assert (ConstraintId.MISSING_EVIDENCE, reason) in reasons(rejection_for(h.model, "r-check"))
+
+
+@pytest.mark.parametrize(
+    ("operator_url", "fare_url"),
+    [
+        ("https://metro.example.jp/", "https://metro.example.jp/fares"),
+        ("https://www.metro.example.jp/", "https://fares.metro.example.jp/table"),
+    ],
+    ids=["same-host", "subdomain-of-the-site-without-www"],
+)
+def test_a_transit_fare_on_the_operators_domain_passes(operator_url: str, fare_url: str) -> None:
+    h = harness_for_fare(operator_url, fare_url, garden_plan("r"))
+
+    run(h, continuation([], garden_request()), USER_TEXT)
+
+    assert isinstance(result_for(h.model, "r-check"), CandidatePassed)
 
 
 def test_missing_price_reaches_the_options_as_an_ai_best_guess() -> None:

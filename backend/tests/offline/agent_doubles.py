@@ -132,6 +132,7 @@ class ScriptedMaps:
         self._routes = dict(routes)
         self.place_queries: list[str] = []
         self.route_requests: list[RouteKey] = []
+        self.route_zones: list[str] = []
 
     def find_place(self, query: str) -> MapsPlace | None:
         self.place_queries.append(query)
@@ -140,10 +141,11 @@ class ScriptedMaps:
         return self._places_by_query[query]
 
     def route(
-        self, origin: Location, destination: Location, mode: TransportMode
+        self, origin: Location, destination: Location, mode: TransportMode, zone: str
     ) -> MapsRoute | None:
         key = route_key(origin, destination, mode)
         self.route_requests.append(key)
+        self.route_zones.append(zone)
         if key not in self._routes:
             raise UnscriptedCallError(f"unscripted route {key!r}")
         return self._routes[key]
@@ -160,7 +162,7 @@ class FailingMaps:
         raise ProviderError("synthetic maps outage")
 
     def route(
-        self, origin: Location, destination: Location, mode: TransportMode
+        self, origin: Location, destination: Location, mode: TransportMode, zone: str
     ) -> MapsRoute | None:
         self.calls += 1
         raise ProviderError("synthetic maps outage")
